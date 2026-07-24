@@ -90,6 +90,11 @@ def send_confirmation_email(to_email, tracking_id, sender_name, receiver_name,
     Returns:
         bool: True if email sent successfully, False otherwise
     """
+    try:
+        total_amount_val = float(total_amount or 0)
+    except (ValueError, TypeError):
+        total_amount_val = 0.0
+
     subject = f"Booking Confirmation - Tracking ID: {tracking_id}"
     
     html_body = f"""
@@ -133,7 +138,7 @@ def send_confirmation_email(to_email, tracking_id, sender_name, receiver_name,
                     <p><span class="label">Parcel Type:</span> {parcel_type}</p>
                     <p><span class="label">Weight:</span> {weight} kg</p>
                     <p><span class="label">Total Stops:</span> {total_stops}</p>
-                    <p><span class="label">Estimated Amount:</span> ₹{total_amount:.2f}</p>
+                    <p><span class="label">Estimated Amount:</span> ₹{total_amount_val:.2f}</p>
                 </div>
                 
                 <p style="margin-top: 20px;">You can track your parcel using the tracking ID above on our website.</p>
@@ -166,7 +171,7 @@ def send_confirmation_email(to_email, tracking_id, sender_name, receiver_name,
     Parcel Type: {parcel_type}
     Weight: {weight} kg
     Total Stops: {total_stops}
-    Estimated Amount: ₹{total_amount:.2f}
+    Estimated Amount: ₹{total_amount_val:.2f}
     
     You can track your parcel using the tracking ID above on our website.
     
@@ -296,6 +301,11 @@ def send_payment_receipt(to_email, tracking_id, sender_name, total_amount,
     Returns:
         bool: True if email sent successfully, False otherwise
     """
+    try:
+        total_amount_val = float(total_amount or 0)
+    except (ValueError, TypeError):
+        total_amount_val = 0.0
+
     subject = f"Payment Receipt - {tracking_id}"
     
     payment_method_display = 'Online Payment' if payment_method == 'online' else 'Cash on Delivery'
@@ -333,11 +343,11 @@ def send_payment_receipt(to_email, tracking_id, sender_name, total_amount,
                     <div class="success-badge">Payment Confirmed</div>
                 </div>
                 
-                <div class="amount">₹{total_amount:.2f}</div>
+                <div class="amount">₹{total_amount_val:.2f}</div>
                 
                 <div class="info-box">
                     <p><span class="label">Payment Method:</span> {payment_method_display}</p>
-                    <p><span class="label">Amount Paid:</span> ₹{total_amount:.2f}</p>
+                    <p><span class="label">Amount Paid:</span> ₹{total_amount_val:.2f}</p>
                     {f'<p><span class="label">Transaction ID:</span> {payment_id}</p>' if payment_id else ''}
                     <p><span class="label">Status:</span> Paid</p>
                 </div>
@@ -363,7 +373,7 @@ def send_payment_receipt(to_email, tracking_id, sender_name, total_amount,
     
     Tracking ID: {tracking_id}
     Payment Method: {payment_method_display}
-    Amount Paid: ₹{total_amount:.2f}
+    Amount Paid: ₹{total_amount_val:.2f}
     {f'Transaction ID: {payment_id}' if payment_id else ''}
     Status: Paid
     

@@ -68,7 +68,7 @@
                             <div class="row mb-3">
                                 <div class="col-sm-4"><strong>Total Amount:</strong></div>
                                 <div class="col-sm-8">
-                                    <h4 class="text-orange mb-0">₹{{ "%.2f"|format(delivery.total_amount) }}</h4>
+                                    <h4 class="text-orange mb-0">₹{{ "%.2f"|format(delivery.total_amount or 0) }}</h4>
                                 </div>
                             </div>
                         </div>
@@ -87,7 +87,7 @@
                                         <h6>Pay Online</h6>
                                         <p class="text-muted small">Secure payment via Razorpay</p>
                                         <button class="btn btn-primary w-100 mt-3" id="payOnlineBtn">
-                                            Pay ₹{{ "%.2f"|format(delivery.total_amount) }}
+                                            Pay ₹{{ "%.2f"|format(delivery.total_amount or 0) }}
                                         </button>
                                     </div>
                                 </div>

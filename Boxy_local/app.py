@@ -15,9 +15,46 @@ sys.stdout.reconfigure(encoding='utf-8')
 
 
 app = Flask(__name__)
-app.secret_key = secrets.token_hex(16)
+app.secret_key = os.getenv('SECRET_KEY', 'boxy_local_fixed_secret_key_2026_safe')
 app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 app.config['SESSION_COOKIE_SECURE'] = False  # Set to True in production with HTTPS
+
+# Unique ID Generator Helpers (Prevents PK collisions on record deletion)
+def get_next_partner_id(cursor):
+    cursor.execute("SELECT id FROM partners")
+    rows = cursor.fetchall()
+    max_num = 0
+    for r in rows:
+        val = r[0] if isinstance(r, (list, tuple)) else (r.get('id') if isinstance(r, dict) else '')
+        if val and str(val).startswith('PARTNER'):
+            num_part = str(val).replace('PARTNER', '')
+            if num_part.isdigit():
+                max_num = max(max_num, int(num_part))
+    return f"PARTNER{max_num + 1:04d}"
+
+def get_next_delivery_id(cursor):
+    cursor.execute("SELECT id FROM deliveries")
+    rows = cursor.fetchall()
+    max_num = 0
+    for r in rows:
+        val = r[0] if isinstance(r, (list, tuple)) else (r.get('id') if isinstance(r, dict) else '')
+        if val and str(val).startswith('QP'):
+            num_part = str(val).replace('QP', '')
+            if num_part.isdigit():
+                max_num = max(max_num, int(num_part))
+    return f"QP{max_num + 1:09d}"
+
+def get_next_customer_id(cursor):
+    cursor.execute("SELECT id FROM customers")
+    rows = cursor.fetchall()
+    max_num = 0
+    for r in rows:
+        val = r[0] if isinstance(r, (list, tuple)) else (r.get('id') if isinstance(r, dict) else '')
+        if val and str(val).startswith('CUST'):
+            num_part = str(val).replace('CUST', '')
+            if num_part.isdigit():
+                max_num = max(max_num, int(num_part))
+    return f"CUST{max_num + 1:04d}"
 
 # Initialize database on startup
 init_database()
@@ -59,9 +96,7 @@ def partner_register():
         # Generate partner ID
         with get_db_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT COUNT(*) FROM partners")
-            count = cursor.fetchone()[0]
-            partner_id = f"PARTNER{count + 1:04d}"
+            partner_id = get_next_partner_id(cursor)
             
             # Check if email already exists
             cursor.execute("SELECT id FROM partners WHERE email = %s", (data.get('email'),))
@@ -137,12 +172,13 @@ def partner_status():
         
         with get_db_connection() as conn:
             cursor = conn.cursor(dictionary=True)
-            
+            cursor.execute("SELECT status FROM partners WHERE id = %s", (partner_id,))
+            partner = cursor.fetchone()
+            if not partner:
+                return jsonify({'success': False, 'message': 'Partner not found'}), 404
+
             if request.method == 'POST':
-                data = request.json
-                if not data:
-                    return jsonify({'success': False, 'message': 'No data provided'}), 400
-                
+                data = request.json or {}
                 new_status = data.get('status', 'offline')
                 print(f"DEBUG: Updating partner {partner_id} status to {new_status}")
                 
@@ -150,26 +186,12 @@ def partner_status():
                 cursor.execute("""
                     UPDATE partners SET status = %s WHERE id = %s
                 """, (new_status, partner_id))
-                
-                # Check if update was successful
-                rows_affected = cursor.rowcount
-                print(f"DEBUG: Rows affected: {rows_affected}")
-                
-                if rows_affected == 0:
-                    return jsonify({'success': False, 'message': 'Partner not found or no changes made'}), 404
-                
                 conn.commit()
-                print(f"DEBUG: Status updated successfully to {new_status}")
-            
-            # Get current status
-            cursor.execute("SELECT status FROM partners WHERE id = %s", (partner_id,))
-            result = cursor.fetchone()
-            
-            if result:
-                print(f"DEBUG: Current status from DB: {result['status']}")
-                return jsonify({'success': True, 'status': result['status']})
+                current_status = new_status
             else:
-                return jsonify({'success': False, 'message': 'Partner not found'}), 404
+                current_status = partner['status']
+                
+            return jsonify({'success': True, 'status': current_status})
     except Exception as e:
         print(f"ERROR in partner_status: {str(e)}")
         import traceback
@@ -414,18 +436,21 @@ def update_delivery_status():
             if new_status == 'delivered':
                 # Check if this is a multi-stop delivery
                 cursor.execute("SELECT COUNT(*) as total FROM delivery_stops WHERE booking_id = %s", (delivery_id,))
-                stops_count = cursor.fetchone()['total']
+                stops_row = cursor.fetchone()
+                stops_count = stops_row['total'] if stops_row else 0
                 
                 if stops_count > 1:
                     # For multi-stop, check if all stops are delivered
                     cursor.execute("""
-                        SELECT COUNT(*) as total, SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END) as delivered
+                        SELECT COUNT(*) as total, COALESCE(SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END), 0) as delivered
                         FROM delivery_stops WHERE booking_id = %s
                     """, (delivery_id,))
                     stop_stats = cursor.fetchone()
+                    total_cnt = int(stop_stats['total'] or 0)
+                    deliv_cnt = int(stop_stats['delivered'] or 0)
                     
                     # Only mark as delivered if all stops are delivered
-                    if stop_stats['delivered'] == stop_stats['total']:
+                    if total_cnt > 0 and deliv_cnt == total_cnt:
                         cursor.execute("""
                             UPDATE deliveries 
                             SET status = %s, updated_at = NOW(), delivered_at = NOW(), payment_status = 'pending'
@@ -526,13 +551,16 @@ def deliver_stop():
             
             # Check if all stops are delivered
             cursor.execute("""
-                SELECT COUNT(*) as total, SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END) as delivered
+                SELECT COUNT(*) as total, COALESCE(SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END), 0) as delivered
                 FROM delivery_stops WHERE booking_id = %s
             """, (delivery_id,))
             stop_stats = cursor.fetchone()
+            total_cnt = int(stop_stats['total'] or 0)
+            deliv_cnt = int(stop_stats['delivered'] or 0)
+            all_delivered = (total_cnt > 0 and deliv_cnt == total_cnt)
             
             # If all stops delivered, update main delivery status and set payment pending
-            if stop_stats['delivered'] == stop_stats['total']:
+            if all_delivered:
                 cursor.execute("""
                     UPDATE deliveries 
                     SET status = 'delivered', delivered_at = NOW(), payment_status = 'pending'
@@ -542,7 +570,6 @@ def deliver_stop():
             conn.commit()
             
             # Return delivery_id so frontend can redirect to payment if all stops delivered
-            all_delivered = stop_stats['delivered'] == stop_stats['total']
             return jsonify({
                 'success': True, 
                 'message': 'Stop marked as delivered',
@@ -663,9 +690,7 @@ def create_delivery():
             cursor = conn.cursor()
             
             # Generate delivery ID
-            cursor.execute("SELECT COUNT(*) FROM deliveries")
-            count = cursor.fetchone()[0]
-            delivery_id = f"QP{count + 1:09d}"
+            delivery_id = get_next_delivery_id(cursor)
             
             # Calculate total amount (include car fee if preferred vehicle is car)
             pickup_address = sender_address
@@ -950,6 +975,19 @@ def calculate_price(distance, weight, num_stops, preferred_vehicle=None):
     - Extra stop charge: ₹15 per stop (after first stop)
     - Car delivery: +₹80 when preferred_vehicle is 'car'
     """
+    try:
+        distance = float(distance or 0)
+    except (ValueError, TypeError):
+        distance = 0.0
+    try:
+        weight = float(weight or 0)
+    except (ValueError, TypeError):
+        weight = 0.0
+    try:
+        num_stops = int(num_stops or 1)
+    except (ValueError, TypeError):
+        num_stops = 1
+
     base_fare = BASE_FARE
     distance_cost = distance * PRICE_PER_KM
     weight_cost = weight * PRICE_PER_KG
@@ -1047,8 +1085,11 @@ def send_registration_otp():
         # Generate 4-digit OTP
         otp = f"{secrets.randbelow(10000):04d}"
         
-        # Store OTP in session (no database, no expiration)
-        session[f'registration_otp_{email}'] = otp
+        # Store OTP in session with timestamp (10 min expiration)
+        session[f'registration_otp_{email}'] = {
+            'otp': otp,
+            'time': datetime.now().timestamp()
+        }
 
         # Send registration OTP email
         try:
@@ -1093,8 +1134,10 @@ def verify_registration_otp():
             if cursor.fetchone():
                 return jsonify({'success': False, 'message': 'Email or phone already registered'}), 400
 
-            # Verify OTP from session (no database check, no expiration)
-            session_otp = session.get(f'registration_otp_{email}')
+            # Verify OTP from session
+            session_otp_data = session.get(f'registration_otp_{email}')
+            session_otp = session_otp_data.get('otp') if isinstance(session_otp_data, dict) else session_otp_data
+            otp_time = session_otp_data.get('time', 0) if isinstance(session_otp_data, dict) else 0
             
             if not session_otp or session_otp != otp:
                 return jsonify({
@@ -1102,13 +1145,18 @@ def verify_registration_otp():
                     'message': 'Invalid OTP. Please request a new one.'
                 }), 400
 
+            if otp_time and (datetime.now().timestamp() - otp_time > 600):
+                session.pop(f'registration_otp_{email}', None)
+                return jsonify({
+                    'success': False,
+                    'message': 'OTP has expired. Please request a new one.'
+                }), 400
+
             # Clear OTP from session after verification
             session.pop(f'registration_otp_{email}', None)
 
             # Generate customer ID
-            cursor.execute("SELECT COUNT(*) FROM customers")
-            count = cursor.fetchone()[0]
-            customer_id = f"CUST{count + 1:04d}"
+            customer_id = get_next_customer_id(cursor)
 
             # Create customer account
             cursor.execute("""
@@ -1234,8 +1282,11 @@ def customer_forgot_password():
             otp = f"{secrets.randbelow(10000):04d}"
             reset_token = secrets.token_urlsafe(32)  # Keep token for verification
 
-            # Store OTP and token in session (no database, no expiration)
-            session[f'reset_otp_{email}'] = otp
+            # Store OTP and token in session with 10 min expiration
+            session[f'reset_otp_{email}'] = {
+                'otp': otp,
+                'time': datetime.now().timestamp()
+            }
             session[f'reset_token_{email}'] = reset_token
 
             # Send password reset email with OTP
@@ -1267,14 +1318,24 @@ def customer_verify_otp():
         if len(otp) != 4 or not otp.isdigit():
             return jsonify({'success': False, 'message': 'Invalid OTP format'}), 400
 
-        # Verify OTP from session (no database check, no expiration)
-        session_otp = session.get(f'reset_otp_{email}')
+        # Verify OTP from session
+        session_otp_data = session.get(f'reset_otp_{email}')
+        session_otp = session_otp_data.get('otp') if isinstance(session_otp_data, dict) else session_otp_data
+        otp_time = session_otp_data.get('time', 0) if isinstance(session_otp_data, dict) else 0
         session_token = session.get(f'reset_token_{email}')
         
         if not session_otp or session_otp != otp:
             return jsonify({
                 'success': False,
                 'message': 'Invalid OTP. Please request a new one.'
+            }), 400
+
+        if otp_time and (datetime.now().timestamp() - otp_time > 600):
+            session.pop(f'reset_otp_{email}', None)
+            session.pop(f'reset_token_{email}', None)
+            return jsonify({
+                'success': False,
+                'message': 'OTP has expired. Please request a new one.'
             }), 400
 
         if not session_token:
@@ -1865,20 +1926,24 @@ def export_admin_data_csv():
             
             # Format data
             for delivery in deliveries:
-                if delivery['first_name'] and delivery['last_name']:
-                    delivery['partner_name'] = f"{delivery['first_name']} {delivery['last_name']}"
+                first_name = delivery.get('first_name') or ''
+                last_name = delivery.get('last_name') or ''
+                if first_name or last_name:
+                    delivery['partner_name'] = f"{first_name} {last_name}".strip()
                 else:
                     delivery['partner_name'] = 'Unassigned'
                 
-                if delivery['created_at']:
+                if delivery.get('created_at'):
                     delivery['created_at'] = delivery['created_at'].strftime('%Y-%m-%d %H:%M:%S')
-                if delivery['delivered_at']:
+                else:
+                    delivery['created_at'] = 'N/A'
+                if delivery.get('delivered_at'):
                     delivery['delivered_at'] = delivery['delivered_at'].strftime('%Y-%m-%d %H:%M:%S')
                 else:
                     delivery['delivered_at'] = 'N/A'
                 
-                if not delivery['total_amount']:
-                    delivery['total_amount'] = 0
+                if not delivery.get('total_amount'):
+                    delivery['total_amount'] = 0.00
         
         return generate_csv(deliveries)
             
@@ -1901,21 +1966,21 @@ def generate_csv(deliveries):
     # Write data
     for delivery in deliveries:
         writer.writerow([
-            delivery['id'],
-            delivery['sender_name'] or 'N/A',
-            delivery['sender_address'] or 'N/A',
-            delivery['receiver_name'] or 'N/A',
-            delivery['receiver_address'] or 'N/A',
-            delivery['receiver_phone'] or 'N/A',
-            delivery['parcel_type'] or 'N/A',
-            delivery['weight'] or 0,
-            delivery['status'] or 'N/A',
-            delivery['partner_name'],
-            delivery['total_stops'] or 1,
-            delivery['total_amount'] or 0,
-            delivery['payment_status'] or 'N/A',
-            delivery['created_at'] or 'N/A',
-            delivery['delivered_at']
+            delivery.get('id', ''),
+            delivery.get('sender_name') or 'N/A',
+            delivery.get('sender_address') or 'N/A',
+            delivery.get('receiver_name') or 'N/A',
+            delivery.get('receiver_address') or 'N/A',
+            delivery.get('receiver_phone') or 'N/A',
+            delivery.get('parcel_type') or 'N/A',
+            delivery.get('weight') or 0,
+            delivery.get('status') or 'N/A',
+            delivery.get('partner_name') or 'Unassigned',
+            delivery.get('total_stops') or 1,
+            delivery.get('total_amount') or 0,
+            delivery.get('payment_status') or 'N/A',
+            delivery.get('created_at') or 'N/A',
+            delivery.get('delivered_at') or 'N/A'
         ])
     
     # Create response with date and time in filename
