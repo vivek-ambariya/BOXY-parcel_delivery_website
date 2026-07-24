@@ -1990,8 +1990,7 @@ document.getElementById('sendParcelForm').addEventListener('submit', async funct
 
 // Add event listeners for live price updates
 // Update cost when weight, preferred vehicle, or stops change (pickup address comes from customer info)
-document.getElementById('parcelWeight').addEventListener('input', debounce(updateEstimatedCost, 500));
-document.getElementById('parcelWeight').addEventListener('input', debounce(updateEstimatedCost, 300));
+document.getElementById('parcelWeight').addEventListener('input', debounce(updateEstimatedCost, 400));
 document.getElementById('preferredVehicle').addEventListener('change', updateEstimatedCost);
 
 // Debounce function to limit API calls
